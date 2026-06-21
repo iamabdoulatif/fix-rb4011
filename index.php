@@ -139,6 +139,7 @@ if (!isset($_SESSION["mikhmon"]) && !$manager_index_logged_in) {
   $resethotspotuser = $_GET['reset-hotspot-user'];
   $removehotspotuserbycomment = $_GET['remove-hotspot-user-by-comment'];
   $removeexpiredhotspotuser = $_GET['remove-hotspot-user-expired'];
+  $repairhotspottickets = $_GET['repair-hotspot-ticket-expiration'];
   $enablehotspotuser = $_GET['enable-hotspot-user'];
   $disablehotspotuser = $_GET['disable-hotspot-user'];
   $enableipbinding = $_GET['enable-ip-binding'];
@@ -330,6 +331,13 @@ elseif ($removeexpiredhotspotuser != "") {
 
   include_once('./process/removeexpiredhotspotuser.php');
 }  
+
+// repair used hotspot ticket expiration
+elseif ($repairhotspottickets != "") {
+  echo "<b class='cl-w'><i class='fa fa-circle-o-notch fa-spin' style='font-size:24px'></i> Processing...</b>";
+
+  include_once('./process/repairhotspottickets.php');
+}
 
 // reset hotspot user
   elseif ($resethotspotuser != "") {

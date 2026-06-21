@@ -975,6 +975,196 @@ if (!function_exists('mikhmon_month_map')) {
     return '';
   }
 
+  function mikhmon_routeros_duration_seconds($duration)
+  {
+    $duration = strtolower(trim((string) $duration));
+    if ($duration === '' || $duration === '0') {
+      return 0;
+    }
+
+    if (preg_match('/^(\d{1,2}):(\d{2}):(\d{2})$/', $duration, $matches)) {
+      return ((int) $matches[1] * 3600) + ((int) $matches[2] * 60) + (int) $matches[3];
+    }
+
+    if (!preg_match('/^(?:\d+w)?(?:\d+d)?(?:\d+h)?(?:\d+m)?(?:\d+s)?$/', $duration)) {
+      return 0;
+    }
+
+    preg_match_all('/(\d+)([wdhms])/', $duration, $matches, PREG_SET_ORDER);
+    $seconds = 0;
+    foreach ($matches as $match) {
+      $value = (int) $match[1];
+      switch ($match[2]) {
+        case 'w':
+          $seconds += $value * 7 * 24 * 3600;
+          break;
+        case 'd':
+          $seconds += $value * 24 * 3600;
+          break;
+        case 'h':
+          $seconds += $value * 3600;
+          break;
+        case 'm':
+          $seconds += $value * 60;
+          break;
+        case 's':
+          $seconds += $value;
+          break;
+      }
+    }
+
+    return $seconds;
+  }
+
+  function mikhmon_hotspot_expire_scheduler_name($user)
+  {
+    $safe = preg_replace('/[^A-Za-z0-9_.-]+/', '-', trim((string) $user));
+    $safe = trim($safe, '-');
+    if ($safe === '') {
+      $safe = 'unknown';
+    }
+
+    return substr('mikhmon-expire-' . $safe, 0, 63);
+  }
+
+  function mikhmon_hotspot_expire_scheduler_event($user, $mode, $schedulerName)
+  {
+    $user = trim((string) $user);
+    $schedulerName = trim((string) $schedulerName);
+    $action = '/ip hotspot user remove [find where name=' . mikhmon_routeros_quote($user) . '];';
+    if ($mode === 'set limit-uptime=1s') {
+      $action = '/ip hotspot user set limit-uptime=1s [find where name=' . mikhmon_routeros_quote($user) . '];';
+    }
+
+    return $action
+      . '/ip hotspot active remove [find where user=' . mikhmon_routeros_quote($user) . '];'
+      . '/system scheduler remove [find where name=' . mikhmon_routeros_quote($schedulerName) . ' and comment="mikhmon-user-expire"];';
+  }
+
+  function mikhmon_hotspot_schedule_user_expiration($API, $user, $expireAt, $mode)
+  {
+    if (!$expireAt instanceof DateTime) {
+      return false;
+    }
+
+    $schedulerName = mikhmon_hotspot_expire_scheduler_name($user);
+    $API->comm('/system/scheduler/remove', array(
+      '?name' => $schedulerName,
+      '?comment' => 'mikhmon-user-expire',
+    ));
+    $API->comm('/system/scheduler/add', array(
+      'name' => $schedulerName,
+      'disabled' => 'no',
+      'start-date' => $expireAt->format('Y-m-d'),
+      'start-time' => $expireAt->format('H:i:s'),
+      'interval' => '0s',
+      'comment' => 'mikhmon-user-expire',
+      'on-event' => mikhmon_hotspot_expire_scheduler_event($user, $mode, $schedulerName),
+    ));
+
+    return true;
+  }
+
+  function mikhmon_repair_hotspot_ticket_expirations($API, $fallbackTimezone = 'UTC')
+  {
+    $clockRows = $API->comm('/system/clock/print');
+    $clock = isset($clockRows[0]) && is_array($clockRows[0]) ? $clockRows[0] : array();
+    $timezone = mikhmon_safe_timezone(isset($clock['time-zone-name']) ? $clock['time-zone-name'] : $fallbackTimezone, $fallbackTimezone);
+    $nowDisplay = mikhmon_router_clock_display($clock, $timezone);
+    $now = DateTime::createFromFormat('Y-m-d H:i:s', $nowDisplay, new DateTimeZone($timezone));
+    if (!$now) {
+      $now = new DateTime('now', new DateTimeZone($timezone));
+    }
+
+    $profiles = array();
+    $profileRows = $API->comm('/ip/hotspot/user/profile/print');
+    foreach (is_array($profileRows) ? $profileRows : array() as $profile) {
+      $name = isset($profile['name']) ? trim((string) $profile['name']) : '';
+      if ($name === '') {
+        continue;
+      }
+      $onLogin = isset($profile['on-login']) ? $profile['on-login'] : '';
+      $parts = explode(',', (string) $onLogin);
+      $modeRaw = trim(isset($parts[1]) ? $parts[1] : '');
+      $validity = mikhmon_normalize_routeros_duration(isset($parts[3]) ? $parts[3] : '');
+      $mode = mikhmon_expire_action_for_mode($modeRaw);
+      $validitySeconds = mikhmon_routeros_duration_seconds($validity);
+      if ($mode !== '' && $validitySeconds > 0) {
+        $profiles[$name] = array('mode' => $mode, 'validity' => $validity, 'validity_seconds' => $validitySeconds);
+      }
+    }
+
+    $activeUptime = array();
+    $activeRows = $API->comm('/ip/hotspot/active/print');
+    foreach (is_array($activeRows) ? $activeRows : array() as $active) {
+      $user = isset($active['user']) ? trim((string) $active['user']) : '';
+      if ($user !== '') {
+        $activeUptime[$user] = isset($active['uptime']) ? $active['uptime'] : '';
+      }
+    }
+
+    $result = array('repaired' => 0, 'expired' => 0, 'skipped' => 0);
+    $users = $API->comm('/ip/hotspot/user/print');
+    foreach (is_array($users) ? $users : array() as $userRow) {
+      $profileName = isset($userRow['profile']) ? trim((string) $userRow['profile']) : '';
+      if ($profileName === '' || !isset($profiles[$profileName])) {
+        $result['skipped']++;
+        continue;
+      }
+
+      $userName = isset($userRow['name']) ? trim((string) $userRow['name']) : '';
+      $userId = isset($userRow['.id']) ? $userRow['.id'] : '';
+      if ($userName === '' || $userId === '') {
+        $result['skipped']++;
+        continue;
+      }
+
+      $uptimeRaw = isset($activeUptime[$userName]) ? $activeUptime[$userName] : (isset($userRow['uptime']) ? $userRow['uptime'] : '');
+      $uptimeSeconds = mikhmon_routeros_duration_seconds($uptimeRaw);
+      $comment = isset($userRow['comment']) ? trim((string) $userRow['comment']) : '';
+      $profile = $profiles[$profileName];
+
+      if ($comment !== '' && mikhmon_expiry_comment_is_expired($comment, $now->format('Y-m-d'), $now->format('H:i:s'))) {
+        if ($profile['mode'] === 'remove') {
+          $API->comm('/ip/hotspot/user/remove', array('.id' => $userId));
+        } else {
+          $API->comm('/ip/hotspot/user/set', array('.id' => $userId, 'limit-uptime' => '1s'));
+        }
+        $API->comm('/ip/hotspot/active/remove', array('?user' => $userName));
+        $result['expired']++;
+        continue;
+      }
+
+      if ($uptimeSeconds <= 0) {
+        $result['skipped']++;
+        continue;
+      }
+
+      $remainingSeconds = $profile['validity_seconds'] - $uptimeSeconds;
+      if ($remainingSeconds <= 0) {
+        if ($profile['mode'] === 'remove') {
+          $API->comm('/ip/hotspot/user/remove', array('.id' => $userId));
+        } else {
+          $API->comm('/ip/hotspot/user/set', array('.id' => $userId, 'limit-uptime' => '1s'));
+        }
+        $API->comm('/ip/hotspot/active/remove', array('?user' => $userName));
+        $result['expired']++;
+        continue;
+      }
+
+      $expireAt = clone $now;
+      $expireAt->modify('+' . $remainingSeconds . ' seconds');
+      $API->comm('/ip/hotspot/user/set', array(
+        '.id' => $userId,
+        'comment' => $expireAt->format('Y-m-d H:i:s') . ' | repaired-by-mikhmon',
+      ));
+      mikhmon_hotspot_schedule_user_expiration($API, $userName, $expireAt, $profile['mode']);
+      $result['repaired']++;
+    }
+
+    return $result;
+  }
+
   function mikhmon_routeros_quote($value)
   {
     $value = str_replace(array('\\', '"', '$'), array('\\\\', '\\"', '\\$'), (string) $value);

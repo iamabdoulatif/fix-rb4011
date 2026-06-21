@@ -291,6 +291,17 @@ if (!isset($_SESSION["mikhmon"]) && !$isManagerTicketViewer) {
     
 </div>
 <div class="card-body">
+  <?php if (!$isManagerTicketViewer && isset($_SESSION['ticket_repair_result']) && is_array($_SESSION['ticket_repair_result'])) {
+    $repairResult = $_SESSION['ticket_repair_result'];
+    unset($_SESSION['ticket_repair_result']);
+  ?>
+  <div class="bg-success" style="padding:10px 14px;border-radius:5px;margin-bottom:10px;">
+    <i class="fa fa-check-circle"></i>
+    Expiration repair: <?= (int)$repairResult['repaired'] ?> repaired,
+    <?= (int)$repairResult['expired'] ?> expired,
+    <?= (int)$repairResult['skipped'] ?> skipped.
+  </div>
+  <?php } ?>
   <div class="row">
    <div class="col-6 pd-t-5 pd-b-5">
   <div class="input-group">
@@ -342,6 +353,9 @@ if (!isset($_SESSION["mikhmon"]) && !$isManagerTicketViewer) {
 </div>
 
   <div class="col-6">
+    <?php if (!$isManagerTicketViewer) { ?>
+  <button class="btn bg-primary" onclick="if(confirm('Repair expiration for all used hotspot tickets now?')){loadpage('./?repair-hotspot-ticket-expiration=1&session=<?= $session; ?>');loader();}else{}" title="Repair expiration for used hotspot tickets"><i class="fa fa-clock-o"></i> Repair Expiration</button>
+    <?php } ?>
     <?php if (!$isManagerTicketViewer && $comm != "") { ?>
   <button class="btn bg-red" onclick="if(confirm('Are you sure to delete username by comment (<?= $comm; ?>)?')){loadpage('./?remove-hotspot-user-by-comment=<?= $comm; ?>&session=<?= $session; ?>');loader();}else{}" title="Remove user by comment <?= $comm; ?>">  <i class="fa fa-trash"></i> <?= $_by_comment ?></button>
     <?php ; }else if (!$isManagerTicketViewer && $exp == "1"){ ?>
